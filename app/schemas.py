@@ -27,10 +27,15 @@ class CurrentVersion(BaseModel):
 # ---------------- 日志分片 ----------------
 
 class BloomBuildRequest(BaseModel):
-    version: str
+    version: str = Field(..., pattern=r"^[A-Za-z0-9._-]{1,64}$", description="清单版本号")
     image_digests: list[str]
     error_rate: float = 0.01
     simulate_failure: bool = False
+    build_delay: Optional[float] = Field(
+        None,
+        ge=0,
+        description="本次构建的延迟秒数；缺省用服务端 BLOOM_BUILD_DELAY（演示/测试用）",
+    )
 
 
 class BloomState(BaseModel):
@@ -41,6 +46,14 @@ class BloomState(BaseModel):
     num_hashes: Optional[int] = None
     item_count: Optional[int] = None
     persistent_path: Optional[str] = None
+    digest_fingerprint: Optional[str] = Field(
+        None,
+        description="构建该过滤器所用摘要集合的规范指纹（去重排序后哈希；换序/重复不改变）",
+    )
+    verified: bool = Field(
+        False,
+        description="过滤器是否已绑定到可核实的摘要集合（旧盘文件无指纹时恒为 False）",
+    )
 
 
 class ShardQueryRequest(BaseModel):
@@ -63,6 +76,8 @@ class ShardQueryResponse(BaseModel):
     version: str
     mode: Literal["bloom", "full"]
     bloom_state: Literal["not_ready", "building", "ready", "failed"]
+    bloom_verified: bool = False
+    bloom_fingerprint: Optional[str] = None
     rows_scanned: int
     rows_returned: int
     bloom_candidates: int
@@ -82,6 +97,7 @@ class ShardResult(BaseModel):
     shard_id: str
     mode: Literal["bloom", "full"]
     bloom_state: str
+    bloom_verified: bool = False
     rows_scanned: int
     rows_returned: int
     bloom_candidates: int

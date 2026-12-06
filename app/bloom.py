@@ -72,14 +72,19 @@ class BloomFilter:
 
     # ---- 持久化（位图 + 元数据 sidecar，临时文件写完后原子 rename）----
 
-    def save(self, path: str | os.PathLike) -> None:
+    def save(self, path: str | os.PathLike, meta: dict | None = None) -> None:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        meta = {
+        payload = {
             "num_bits": self.num_bits,
             "num_hashes": self.num_hashes,
             "salt": self.salt.hex(),
+            "bits_sha256": hashlib.sha256(bytes(self.bits)).hexdigest(),
         }
+        if meta:
+            # 额外元数据（如清单版本/摘要集合指纹），与位图一起原子落盘
+            payload.update(meta)
+        meta = payload
         tmp_bit = tempfile.NamedTemporaryFile(
             dir=path.parent, prefix=path.name + ".", suffix=".tmp", delete=False
         )
@@ -112,16 +117,30 @@ class BloomFilter:
     @classmethod
     def load(cls, path: str | os.PathLike) -> "BloomFilter":
         path = Path(path)
+        return cls.load_with_meta(path)[0]
+
+    @classmethod
+    def load_with_meta(cls, path: str | os.PathLike) -> tuple["BloomFilter", dict]:
+        """加载位图并返回 sidecar 元数据。
+
+        若元数据带 bits_sha256（新写出的过滤器必带），校验位图未被截断/篡改；
+        不带校验和的旧文件按长度校验，但不代表其内容可核实。
+        """
+        path = Path(path)
         with open(str(path) + ".meta.json", "r", encoding="utf-8") as f:
             meta = json.load(f)
         with open(path, "rb") as f:
             data = f.read()
-        return cls.from_bytes(
+        expected_sha = meta.get("bits_sha256")
+        if expected_sha is not None and hashlib.sha256(data).hexdigest() != str(expected_sha):
+            raise ValueError("bloom 位图校验和不符，文件已损坏")
+        bf = cls.from_bytes(
             data,
             num_bits=int(meta["num_bits"]),
             num_hashes=int(meta["num_hashes"]),
             salt=bytes.fromhex(meta.get("salt", "")),
         )
+        return bf, meta
 
     @classmethod
     def from_bytes(cls, data: bytes, num_bits: int, num_hashes: int, salt: bytes = b""):
@@ -131,3 +150,12 @@ class BloomFilter:
                 f"bloom 位图长度不符: 期望 {expected} 字节, 实际 {len(data)}"
             )
         return cls(num_bits=num_bits, num_hashes=num_hashes, bits=bytearray(data), salt=salt)
+
+    @staticmethod
+    def digest_set_fingerprint(items) -> str:
+        """摘要集合的规范指纹：去重、排序后再哈希，换序/重复不改变指纹。
+
+        用于核实“这份过滤器是否由同一摘要集合构建”，而不是按版本号猜。
+        """
+        canonical = json.dumps(sorted({item for item in items}), separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

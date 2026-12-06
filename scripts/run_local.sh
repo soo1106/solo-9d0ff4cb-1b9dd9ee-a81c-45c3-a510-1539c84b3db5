@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 无 Docker 环境下的本地启动脚本：生成数据 + 起 4 个 uvicorn 进程。
-# 用法: scripts/run_local.sh start|stop|status|logs
+# 用法: scripts/run_local.sh start|stop|restart dc-1|dc-2|status|logs
+# 可用 DATA_DIR / RUN_DIR 环境变量指定数据目录与 pid/日志目录（默认仓库内 data/.run）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -9,9 +10,28 @@ if [ -d "$ROOT/.pylibs" ]; then
   export PYTHONUSERBASE="$ROOT/.pylibs"
   PATH="$ROOT/.pylibs/bin:$PATH"
 fi
-DATA_DIR="$ROOT/data"
-RUN_DIR="$ROOT/.run"
+DATA_DIR="${DATA_DIR:-$ROOT/data}"
+RUN_DIR="${RUN_DIR:-$ROOT/.run}"
 mkdir -p "$RUN_DIR"
+
+start_shard() {
+  local name="$1" port="$2"
+  mkdir -p "$RUN_DIR"
+  SHARD_ID="$name" SHARD_LOG_PATH="$DATA_DIR/logs/$name.log.jsonl" \
+    BLOOM_DIR="$DATA_DIR/bloom" BLOOM_BUILD_DELAY="${BLOOM_BUILD_DELAY:-8}" \
+    python3 -m uvicorn app.shard:app --host 127.0.0.1 --port "$port" \
+    >>"$RUN_DIR/shard-$name.log" 2>&1 &
+  echo $! >"$RUN_DIR/shard-$name.pid"
+}
+
+stop_shard() {
+  local name="$1"
+  local pidfile="$RUN_DIR/shard-$name.pid"
+  if [ -f "$pidfile" ]; then
+    kill "$(cat "$pidfile")" 2>/dev/null || true
+    rm -f "$pidfile"
+  fi
+}
 
 start() {
   python3 scripts/generate_data.py --data-dir "$DATA_DIR"
@@ -20,17 +40,8 @@ start() {
     >"$RUN_DIR/registry.log" 2>&1 &
   echo $! >"$RUN_DIR/registry.pid"
 
-  SHARD_ID=dc-1 SHARD_LOG_PATH="$DATA_DIR/logs/dc-1.log.jsonl" \
-    BLOOM_DIR="$DATA_DIR/bloom" BLOOM_BUILD_DELAY="${BLOOM_BUILD_DELAY:-8}" \
-    python3 -m uvicorn app.shard:app --host 127.0.0.1 --port 8010 \
-    >"$RUN_DIR/shard-dc1.log" 2>&1 &
-  echo $! >"$RUN_DIR/shard-dc1.pid"
-
-  SHARD_ID=dc-2 SHARD_LOG_PATH="$DATA_DIR/logs/dc-2.log.jsonl" \
-    BLOOM_DIR="$DATA_DIR/bloom" BLOOM_BUILD_DELAY="${BLOOM_BUILD_DELAY:-8}" \
-    python3 -m uvicorn app.shard:app --host 127.0.0.1 --port 8011 \
-    >"$RUN_DIR/shard-dc2.log" 2>&1 &
-  echo $! >"$RUN_DIR/shard-dc2.pid"
+  start_shard dc-1 8010
+  start_shard dc-2 8011
 
   REGISTRY_URL=http://127.0.0.1:8000 \
     SHARD_URLS=http://127.0.0.1:8010,http://127.0.0.1:8011 \
@@ -54,13 +65,40 @@ start() {
 
 stop() {
   for name in coordinator shard-dc2 shard-dc1 registry; do
-    pidfile="$RUN_DIR/$name.pid"
-    if [ -f "$pidfile" ]; then
-      kill "$(cat "$pidfile")" 2>/dev/null || true
-      rm -f "$pidfile"
-    fi
+    case "$name" in
+      shard-*) stop_shard "${name#shard-}" ;;
+      *)
+        pidfile="$RUN_DIR/$name.pid"
+        if [ -f "$pidfile" ]; then
+          kill "$(cat "$pidfile")" 2>/dev/null || true
+          rm -f "$pidfile"
+        fi
+        ;;
+    esac
   done
   echo "已停止本地服务"
+}
+
+restart_shard() {
+  local name="$1" port="$2"
+  stop_shard "$name"
+  # 等待端口释放
+  for _ in $(seq 1 20); do
+    if ! curl -sf "http://127.0.0.1:$port/health" >/dev/null; then
+      break
+    fi
+    sleep 0.5
+  done
+  start_shard "$name" "$port"
+  for _ in $(seq 1 20); do
+    if curl -sf "http://127.0.0.1:$port/health" >/dev/null; then
+      echo "分片 $name 重启完成"
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "分片 $name 重启超时" >&2
+  return 1
 }
 
 status() {
@@ -77,6 +115,13 @@ case "${1:-start}" in
   start) start ;;
   stop) stop ;;
   status) status ;;
+  restart)
+    case "${2:-}" in
+      dc-1) restart_shard dc-1 8010 ;;
+      dc-2) restart_shard dc-2 8011 ;;
+      *) echo "用法: $0 restart dc-1|dc-2" >&2; exit 2 ;;
+    esac
+    ;;
   logs) tail -f "$RUN_DIR"/*.log ;;
-  *) echo "用法: $0 start|stop|status|logs" >&2; exit 2 ;;
+  *) echo "用法: $0 start|stop|restart dc-1|dc-2|status|logs" >&2; exit 2 ;;
 esac

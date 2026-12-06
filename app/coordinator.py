@@ -127,6 +127,12 @@ def create_app() -> FastAPI:
                     f"分片 {result.shard_id} 布隆候选 {result.rows_returned} 行，"
                     f"精确匹配剔除 {false_positives} 行误判"
                 )
+            if result.mode == "bloom" and not result.bloom_verified:
+                # 正常情况下分片只在过滤器可核实时走 bloom；这里再兜一层，
+                # 防止有旧版分片误报 bloom 导致结果不可信。
+                notes.append(
+                    f"分片 {result.shard_id} 布隆过滤器不可核实，结果已按原清单精确匹配兜底"
+                )
             if result.mode == "full":
                 notes.append(
                     f"分片 {result.shard_id} 布隆过滤器状态={result.bloom_state}，"
@@ -208,6 +214,7 @@ async def _query_shard(
             shard_id=shard_id,
             mode=data.mode,
             bloom_state=data.bloom_state,
+            bloom_verified=data.bloom_verified,
             rows_scanned=data.rows_scanned,
             rows_returned=data.rows_returned,
             bloom_candidates=data.bloom_candidates,
