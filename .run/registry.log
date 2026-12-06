@@ -1,0 +1,15 @@
+INFO:     Started server process [386]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+INFO:     127.0.0.1:35102 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35116 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35126 - "GET /manifests/current HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42156 - "GET /manifests/nope HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:42158 - "POST /manifests HTTP/1.1" 201 Created
+INFO:     127.0.0.1:42162 - "GET /current-version HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42178 - "GET /manifests/current HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [386]

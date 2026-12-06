@@ -1,0 +1,8 @@
+{
+  "version": "v3-hotfix",
+  "image_digests": [
+    "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  ],
+  "digest_count": 2
+}

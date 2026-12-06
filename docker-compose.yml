@@ -1,0 +1,97 @@
+# 镜像下线查询系统：1 个清单注册表 + 2 个日志分片 + 1 个协调端，共享数据卷
+services:
+  data-init:
+    build: .
+    image: image-retirement-query:latest
+    command: ["python", "scripts/generate_data.py", "--data-dir", "/data"]
+    volumes:
+      - demo-data:/data
+      - ./scripts:/app/scripts:ro
+
+  registry:
+    image: image-retirement-query:latest
+    build: .
+    command: ["uvicorn", "app.registry:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      REGISTRY_DATA_DIR: /data/registry
+    volumes:
+      - demo-data:/data
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health').status==200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
+
+  shard-dc1:
+    image: image-retirement-query:latest
+    command: ["uvicorn", "app.shard:app", "--host", "0.0.0.0", "--port", "8010"]
+    environment:
+      SHARD_ID: dc-1
+      SHARD_LOG_PATH: /data/logs/dc-1.log.jsonl
+      BLOOM_DIR: /data/bloom
+      # 演示用：布隆过滤器延迟构建秒数（构建期间查询自动走全量）
+      BLOOM_BUILD_DELAY: "8"
+    volumes:
+      - demo-data:/data
+    ports:
+      - "8010:8010"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8010/health').status==200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
+
+  shard-dc2:
+    image: image-retirement-query:latest
+    command: ["uvicorn", "app.shard:app", "--host", "0.0.0.0", "--port", "8011"]
+    environment:
+      SHARD_ID: dc-2
+      SHARD_LOG_PATH: /data/logs/dc-2.log.jsonl
+      BLOOM_DIR: /data/bloom
+      BLOOM_BUILD_DELAY: "8"
+    volumes:
+      - demo-data:/data
+    ports:
+      - "8012:8011"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8011/health').status==200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
+
+  coordinator:
+    image: image-retirement-query:latest
+    command: ["uvicorn", "app.coordinator:app", "--host", "0.0.0.0", "--port", "8020"]
+    environment:
+      REGISTRY_URL: http://registry:8000
+      SHARD_URLS: http://shard-dc1:8010,http://shard-dc2:8011
+      SHARD_IDS: dc-1,dc-2
+      COORDINATOR_TIMEOUT: "20"
+    ports:
+      - "8020:8020"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8020/health').status==200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      registry:
+        condition: service_healthy
+      shard-dc1:
+        condition: service_healthy
+      shard-dc2:
+        condition: service_healthy
+
+volumes:
+  demo-data:
